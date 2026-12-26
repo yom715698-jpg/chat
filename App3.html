@@ -18,10 +18,11 @@ button{background:#12365c;color:#fff;cursor:pointer}
 input,select{width:100%;background:#fff;color:#13202e}
 .row{display:block;width:100%;text-align:left;background:#fff;color:#13202e;margin-bottom:10px;padding:16px}
 .msg{width:fit-content;max-width:85%;background:#eef2f6;border-radius:14px;padding:8px 14px;margin-bottom:10px;overflow-wrap:anywhere}
+.av{width:44px;height:44px;border-radius:50%;object-fit:cover;vertical-align:middle;margin-right:10px;display:inline-block;background:#12365c;color:#fff;text-align:center;line-height:44px}
 .mine{margin-left:auto;background:#d6e8ff}
 .msg b{color:#12365c;font-size:14px;display:block}
 .msg time{font-size:11px;color:#667;display:block}
-.msg img{max-width:100%;border-radius:8px}
+.msg img:not(.av){max-width:100%;border-radius:8px}
 .msg audio{max-width:100%}
 .act{background:none;border:0;color:#12365c;padding:4px 8px 0 0;font-size:13px}
 #viewer{position:fixed;inset:0;background:#222;overflow:auto;z-index:5;padding:8px}
@@ -72,7 +73,7 @@ const LIMIT=700*1024, GROUPS=['All Students','BA','BSc','BCom'];
 let me,name,isAdmin=false,stop,msgs=[];
 
 const status=t=>{$('status').textContent=t||'';$('status').hidden=!t};
-const fail=e=>{console.error(e);status('Error: '+(e.code||e.message))};
+const fail=e=>{console.error(e);status('Error: '+e.message)};
 const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text)n.textContent=text;if(cls)n.className=cls;return n};
 const btn=(text,fn,cls='act')=>{const b=el('button',text,cls);b.onclick=()=>Promise.resolve(fn()).catch(fail);return b};
 const when=t=>t?t.toDate().toLocaleString('en-IN',{dateStyle:'medium',timeStyle:'short'}):'Bhej rahe hain…';
@@ -100,12 +101,24 @@ A.onAuthStateChanged(auth,async user=>{
     name=m?.name||'Admin';
     const d=F.doc(db,'directory',user.uid);
     if(!(await F.getDoc(d)).exists()&&m) await F.setDoc(d,{name,course:''});
+    if(user.photoURL)await F.setDoc(d,{photo:user.photoURL},{merge:true}).catch(console.error);
     $('nav').hidden=false;show('chats');
     if(window.Notification?.permission==='granted')await watch();
   }catch(e){fail(e)}
 });
 
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>show(b.dataset.t));
+
+function member(x){
+  const row=el('div','','msg'),letter=el('span',(x.name||'?')[0].toUpperCase(),'av');
+  let pic=letter;
+  if(x.photo){
+    pic=el('img','','av');pic.referrerPolicy='no-referrer';pic.alt='';
+    pic.onerror=()=>pic.replaceWith(letter);pic.src=x.photo;
+  }
+  row.append(pic,el('span',[x.name,x.course].filter(Boolean).join(', ')));
+  return row;
+}
 
 async function show(tab){
   stop?.();stop=null;status('');
@@ -126,7 +139,7 @@ async function show(tab){
       const ref=F.doc(db,'directory',me.uid);
       course.value=(await F.getDoc(ref)).data()?.course||'';
       main.append(el('h3',name),el('p',me.email),el('p',isAdmin?'Admin':'Member'),course,
-        btn('Profile save karein',async()=>{await F.setDoc(ref,{name,course:course.value.trim()});status('Save ho gaya')},'row'),
+        btn('Profile save karein',async()=>{await F.setDoc(ref,{name,course:course.value.trim()},{merge:true});status('Save ho gaya')},'row'),
         btn(localStorage.getItem(key('pin'))?'Chat lock hatayein':'Chat lock lagayein',setPin,'row'),
         ...(isAdmin?[btn('Reports dekhein',showReports,'row')]:[]),
         btn('Logout',()=>{watchers.splice(0).forEach(u=>u());localStorage.removeItem(key('pin'));return A.signOut(auth)},'row'));
@@ -134,12 +147,12 @@ async function show(tab){
     else if(tab==='members'){
       status('Loading…');
       const s=await F.getDocs(F.collection(db,'directory'));
-      main.append(el('h3',`Joined members: ${s.size}`),...s.docs.map(d=>el('p',[d.data().name,d.data().course].filter(Boolean).join(', '),'msg')));
+      main.append(el('h3',`Joined members: ${s.size}`),...s.docs.map(d=>member(d.data())));
       if(isAdmin){
         const p=await F.getDocs(F.query(F.collection(db,'members'),F.where('approved','==',false)));
         main.append(el('h3',`Approval baaki: ${p.size}`),...p.docs.map(d=>btn(`Approve: ${d.data().name} (${d.data().email})`,async()=>{
           await F.updateDoc(d.ref,{approved:true});
-          await F.setDoc(F.doc(db,'directory',d.id),{name:d.data().name,course:''});
+          await F.setDoc(F.doc(db,'directory',d.id),{name:d.data().name,course:''},{merge:true});
           show('members');
         },'row')));
       }
@@ -360,8 +373,8 @@ async function askAI(){
   appCheck??=C.initializeAppCheck(app,{provider:new C.ReCaptchaEnterpriseProvider(RECAPTCHA_KEY),isTokenAutoRefreshEnabled:true});
   await limit(C.getToken(appCheck),40,'Kadam 2 (security check)');
   status('Kadam 3/3: Gemini jawab likh raha hai…');
-  model??=AI.getGenerativeModel(AI.getAI(app,{backend:new AI.GoogleAIBackend()}),{model:'gemini-3.8-flash'});
-  const r=await limit(model.generateContent(q.trim().slice(0,1000)),60,'Kadam 3 (Gemini)');
+  model??=AI.getGenerativeModel(AI.getAI(app,{backend:new AI.GoogleAIBackend()}),{model:'gemini-3.5-flash-lite'});
+  const r=await limit(model.generateContent(q.trim().slice(0,1000)),90,'Kadam 3 (Gemini)');
   const v=$('viewer'),box=el('div',r.response.text(),'msg');
   box.style.whiteSpace='pre-wrap';
   v.replaceChildren(btn('✕ Band karein',()=>{v.hidden=true},''),box);
