@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>St Andrew's College Chat</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#12365c">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+*{box-sizing:border-box;margin:0}
+body{font-family:Roboto,system-ui,sans-serif;background:#fff;color:#13202e;height:100dvh;display:flex;flex-direction:column}
+header{background:#12365c;color:#fff;padding:14px}
+header small{display:block;opacity:.8}
+main{flex:1;overflow-y:auto;padding:12px}
+nav,#composer{flex-wrap:wrap;display:flex;gap:8px;border-top:1px solid #dde3e8;padding:8px}
+nav button{flex:1;background:none;color:#5a6b7b;border:0}
+nav button.on{color:#12365c;font-weight:700}
+button,input,select{font:inherit;padding:10px 14px;border-radius:10px;border:1px solid #cfd6dd}
+button{background:#12365c;color:#fff;cursor:pointer}
+input,select{width:100%;background:#fff;color:#13202e}
+.row{display:block;width:100%;text-align:left;background:#fff;color:#13202e;margin-bottom:10px;padding:16px}
+.msg{width:fit-content;max-width:85%;background:#eef2f6;border-radius:14px;padding:8px 14px;margin-bottom:10px;overflow-wrap:anywhere}
+.av{width:44px;height:44px;border-radius:50%;object-fit:cover;vertical-align:middle;margin-right:10px;display:inline-block;background:#12365c;color:#fff;text-align:center;line-height:44px}
+.mine{margin-left:auto;background:#d6e8ff}
+.msg b{color:#12365c;font-size:14px;display:block}
+.msg time{font-size:11px;color:#667;display:block}
+.msg img:not(.av){max-width:100%;border-radius:8px}
+.msg audio{max-width:100%}
+.act{background:none;border:0;color:#12365c;padding:4px 8px 0 0;font-size:13px}
+#viewer{position:fixed;inset:0;background:#222;overflow:auto;z-index:5;padding:8px}
+#viewer canvas,#viewer img{width:100%;margin-top:8px}
+#status{background:#fff3cd;padding:8px;text-align:center}
+#composer button{padding:10px}#text{flex:1;width:0;min-width:120px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header><strong>St Andrew's College Gorakhpur</strong><small id="sub">Student Community</small></header>
+<div id="status">Loading…</div>
+<div id="chatctl" hidden style="display:flex;gap:8px;padding:8px">
+  <button id="openChat" style="flex:1">🔓 Members allow</button>
+  <button id="adminOnly" style="flex:1">🔒 Only admin</button>
+</div>
+<input id="search" placeholder="Message ya document search karein" hidden>
+<main id="main"></main>
+<div id="composer" hidden>
+  <button id="plus" aria-label="File jodein">+</button>
+  <button id="mic" aria-label="Voice message">🎤</button>
+  <button id="stick" aria-label="Sticker">😊</button>
+  <input id="text" maxlength="1000" placeholder="Message likhein">
+  <button id="send">Send</button>
+  <input id="file" type="file" accept="image/*,application/pdf,audio/*,video/mp4,video/webm" hidden>
+</div>
+<nav id="nav" hidden>
+  <button data-t="chats">Chats</button><button data-t="notices">Notice</button>
+  <button data-t="notes">Notes</button><button data-t="members">Members</button>
+  <button data-t="profile">Profile</button>
+</nav>
+<div id="viewer" hidden></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script type="module">
+const V='https://www.gstatic.com/firebasejs/12.4.0/firebase-';
+const {initializeApp}=await import(V+'app.js');
+const A=await import(V+'auth.js');
+const F=await import(V+'firestore.js');
+
+// YAHAN apni purani index.html wala firebaseConfig paste karein
+const firebaseConfig={
+  apiKey:"AIzaSyBaOr_gyX7nSZsPlxbk9kUN7DzkrPtGO6Q", authDomain:"st-andrews-chat.firebaseapp.com", projectId:"st-andrews-chat", appId:"1:822152553149:web:5a1999d10b5b5bc6f70dd4"
+};
+
+// App Check: reCAPTCHA Enterprise ki site key (AI ke liye)
+const RECAPTCHA_KEY="6LeMIlEuAAAAACxViTvTzbxaUvkVlEWr7dmIak6U";
+const app=initializeApp(firebaseConfig), auth=A.getAuth(app), db=F.getFirestore(app);
+pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+const $=id=>document.getElementById(id);
+const LIMIT=700*1024, GROUPS=['All Students','BA','BSc','BCom'];
+let me,name,isAdmin=false,stop,msgs=[];
+
+const status=t=>{$('status').textContent=t||'';$('status').hidden=!t};
+const fail=e=>{console.error(e);status('Error: '+e.message)};
+const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text)n.textContent=text;if(cls)n.className=cls;return n};
+const btn=(text,fn,cls='act')=>{const b=el('button',text,cls);b.onclick=()=>Promise.resolve(fn()).catch(fail);return b};
+const when=t=>t?t.toDate().toLocaleString('en-IN',{dateStyle:'medium',timeStyle:'short'}):'Bhej rahe hain…';
+
+function loginScreen(){
+  $('main').replaceChildren(el('h2','Login'),
+    btn('Google se login karein',()=>A.signInWithPopup(auth,new A.GoogleAuthProvider()),'row'));
+}
+
+A.onAuthStateChanged(auth,async user=>{
+  try{
+    status('');me=user;
+    if(!user){$('nav').hidden=true;return loginScreen()}
+    isAdmin=(await F.getDoc(F.doc(db,'admins',user.uid))).exists();
+    const mref=F.doc(db,'members',user.uid);
+    let m=(await F.getDoc(mref)).data();
+    if(!m){
+      m={name:(user.displayName||'Student').slice(0,60),email:user.email,approved:false};
+      await F.setDoc(mref,m);
+    }
+    if(!isAdmin&&!m?.approved){
+      $('main').replaceChildren(el('p','Admin approval ka intezaar hai.'),btn('Logout',()=>A.signOut(auth),'row'));
+      return;
+    }
+    name=m?.name||'Admin';
+    const d=F.doc(db,'directory',user.uid);
+    if(!(await F.getDoc(d)).exists()&&m) await F.setDoc(d,{name,course:''});
+    if(user.photoURL)await F.setDoc(d,{photo:user.photoURL},{merge:true}).catch(console.error);
+    $('nav').hidden=false;show('chats');
+    if(window.Notification?.permission==='granted')await watch();
+  }catch(e){fail(e)}
+});
+
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>show(b.dataset.t));
+
+function member(x){
+  const row=el('div','','msg'),letter=el('span',(x.name||'?')[0].toUpperCase(),'av');
+  let pic=letter;
+  if(x.photo){
+    pic=el('img','','av');pic.referrerPolicy='no-referrer';pic.alt='';
+    pic.onerror=()=>pic.replaceWith(letter);pic.src=x.photo;
+  }
+  row.append(pic,el('span',[x.name,x.course].filter(Boolean).join(', ')));
+  return row;
+}
+
+async function show(tab){
+  stop?.();stop=null;status('');
+  $('composer').hidden=$('search').hidden=$('chatctl').hidden=true;$('search').value='';
+  $('sub').textContent='Student Community';
+  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===tab));
+  const main=$('main');main.replaceChildren();
+  try{
+    if(tab==='chats') main.append(...GROUPS.map(g=>{
+      const b=btn(g,()=>unlock(g),'row');
+      const col=F.collection(db,'groups',g,'messages');
+      F.getCountFromServer(F.query(col,F.where('createdAt','>',F.Timestamp.fromMillis(+localStorage.getItem(key('read',g))||0))))
+        .then(r=>{const n=r.data().count;if(n)b.textContent=`${g}  (${n} naye)`}).catch(console.error);
+      return b;
+    }),btn('✨ AI se poochein',askAI,'row'),btn('🔔 Notification chalu karein',enableNotify,'row'));
+    else if(tab==='profile'){
+      const course=el('input');course.placeholder='Course / year (jaise BA 2nd year)';course.maxLength=40;
+      const ref=F.doc(db,'directory',me.uid);
+      course.value=(await F.getDoc(ref)).data()?.course||'';
+      main.append(el('h3',name),el('p',me.email),el('p',isAdmin?'Admin':'Member'),course,
+        btn('Profile save karein',async()=>{await F.setDoc(ref,{name,course:course.value.trim()},{merge:true});status('Save ho gaya')},'row'),
+        btn(localStorage.getItem(key('pin'))?'Chat lock hatayein':'Chat lock lagayein',setPin,'row'),
+        ...(isAdmin?[btn('Reports dekhein',showReports,'row')]:[]),
+        btn('Logout',()=>{watchers.splice(0).forEach(u=>u());localStorage.removeItem(key('pin'));return A.signOut(auth)},'row'));
+    }
+    else if(tab==='members'){
+      status('Loading…');
+      const s=await F.getDocs(F.collection(db,'directory'));
+      main.append(el('h3',`Joined members: ${s.size}`),...s.docs.map(d=>member(d.data())));
+      if(isAdmin){
+        const p=await F.getDocs(F.query(F.collection(db,'members'),F.where('approved','==',false)));
+        main.append(el('h3',`Approval baaki: ${p.size}`),...p.docs.map(d=>btn(`Approve: ${d.data().name} (${d.data().email})`,async()=>{
+          await F.updateDoc(d.ref,{approved:true});
+          await F.setDoc(F.doc(db,'directory',d.id),{name:d.data().name,course:''},{merge:true});
+          show('members');
+        },'row')));
+      }
+      status('');
+    }else{
+      const list=el('div');
+      if(isAdmin){
+        const t=el('input');t.maxLength=1000;t.placeholder=tab==='notes'?'Notes ka naam aur Drive link':'Notice likhein';
+        main.append(t,btn('Post karein',async()=>{
+          const text=t.value.trim();if(!text)return;
+          await F.addDoc(F.collection(db,tab),{text,createdAt:F.serverTimestamp()});t.value='';
+        },'row'));
+      }
+      main.append(list);
+      stop=F.onSnapshot(F.query(F.collection(db,tab),F.orderBy('createdAt','desc'),F.limit(30)),s=>list.replaceChildren(
+        ...(s.empty?[el('p','Abhi kuch nahi hai.')]:s.docs.map(d=>{
+          const text=d.data().text||'',c=el('div',text,'msg');
+          (text.match(/https:\/\/\S+/g)||[]).forEach(u=>{const a=el('a',' Link kholein');a.href=u;a.target='_blank';a.rel='noopener';c.append(a)});
+          if(isAdmin)c.append(btn('Delete',()=>F.deleteDoc(d.ref)));
+          return c;
+        }))),fail);
+    }
+  }catch(e){fail(e)}
+}
+
+let group;
+function openGroup(g){
+  group=g;stop?.();status('Loading…');
+  $('sub').textContent=g+' group';
+  F.getCountFromServer(F.collection(db,'directory'))
+    .then(r=>{if(group===g)$('sub').textContent=`${g} group, ${r.data().count} members`}).catch(console.error);
+  $('search').hidden=false;$('composer').hidden=!isAdmin;$('chatctl').hidden=!isAdmin;
+  const stopOpen=F.onSnapshot(F.doc(db,'groups',g),s=>{
+    const open=s.data()?.open===true;
+    $('composer').hidden=!(isAdmin||open);
+    $('openChat').textContent=(open?'✅ ':'🔓 ')+'Members allow';
+    $('adminOnly').textContent=(open?'🔒 ':'✅ ')+'Only admin';
+  },fail);
+  const q=F.query(F.collection(db,'groups',g,'messages'),F.orderBy('createdAt'),F.limitToLast(100));
+  stop=F.onSnapshot(q,s=>{msgs=s.docs;status('');localStorage.setItem(key('read',g),Date.now());render();$('main').scrollTop=$('main').scrollHeight},fail);
+  const stopMsgs=stop;stop=()=>{stopMsgs();stopOpen()};
+}
+const setOpen=open=>{
+  const b=F.writeBatch(db);
+  GROUPS.forEach(g=>b.set(F.doc(db,'groups',g),{open}));
+  return b.commit().catch(fail);
+};
+$('openChat').onclick=()=>setOpen(true);
+$('adminOnly').onclick=()=>setOpen(false);
+
+function render(){
+  const k=$('search').value.toLowerCase();
+  const list=msgs.filter(d=>{const x=d.data();return (x.text+' '+(x.fileName||'')).toLowerCase().includes(k)});
+  list.sort((a,b)=>!!b.data().pinned-!!a.data().pinned);
+  $('main').replaceChildren(...(list.length?list.map(bubble):[el('p','Koi message nahi mila.')]));
+}
+$('search').oninput=render;
+
+function bubble(d){
+  const x=d.data(),box=el('div','',x.uid===me.uid?'msg mine':'msg');
+  box.append(el('b',(x.pinned?'📌 ':'')+x.name));
+  if(x.text)box.append(el('div',x.text));
+  if(x.fileId)box.append(btn('📎 '+x.fileName+' (kholein)',()=>openFile(x.fileId)));
+  box.append(el('time',when(x.createdAt)));
+  if(!isAdmin&&x.uid!==me.uid)box.append(btn('Report',async()=>{
+    if(!confirm('Ye message report karein?'))return;
+    await F.addDoc(F.collection(db,'reports'),{by:me.uid,path:d.ref.path,text:x.text,author:x.name});
+    status('Report bhej di gayi');
+  }));
+  if(isAdmin)box.append(
+    btn('Edit',async()=>{
+      const t=prompt('Naya message',x.text);
+      if(t?.trim())await F.updateDoc(d.ref,{text:t.trim().slice(0,1000)});
+    }),
+    btn(x.pinned?'Unpin':'Pin',()=>F.updateDoc(d.ref,{pinned:!x.pinned})),
+    btn('Delete',async()=>{
+      if(!confirm('Delete karein?'))return;
+      const b=F.writeBatch(db);b.delete(d.ref);
+      if(x.fileId)b.delete(F.doc(db,'files',x.fileId));
+      await b.commit();
+    }));
+  return box;
+}
+
+async function openFile(id){
+  status('File khul rahi hai…');
+  const s=await F.getDoc(F.doc(db,'files',id));
+  if(!s.exists())return status('File hata di gayi hai.');
+  const f=s.data(),v=$('viewer'),url=`data:${f.mime};base64,${f.data}`;
+  v.replaceChildren(btn('✕ Band karein',()=>{v.hidden=true;v.replaceChildren()},''));
+  v.hidden=false;
+  if(f.mime==='application/pdf'){
+    const bytes=Uint8Array.from(atob(f.data),c=>c.charCodeAt(0));
+    const pdf=await pdfjsLib.getDocument({data:bytes,isEvalSupported:false}).promise;
+    for(let i=1;i<=pdf.numPages;i++){
+      const page=await pdf.getPage(i),vp=page.getViewport({scale:2}),c=el('canvas');
+      c.width=vp.width;c.height=vp.height;v.append(c);
+      await page.render({canvasContext:c.getContext('2d'),viewport:vp}).promise;
+    }
+  }else{
+    const m=el(f.mime.startsWith('image/')?'img':f.mime.startsWith('audio/')?'audio':'video');
+    m.src=url;m.controls=true;v.append(m);
+  }
+  status('');
+}
+
+async function shrink(file){
+  const img=await createImageBitmap(file),scale=Math.min(1,1280/Math.max(img.width,img.height));
+  const c=el('canvas');c.width=img.width*scale;c.height=img.height*scale;
+  c.getContext('2d').drawImage(img,0,0,c.width,c.height);
+  return new Promise(r=>c.toBlob(r,'image/jpeg',0.75));
+}
+const base64=blob=>new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result.split(',')[1]);r.onerror=no;r.readAsDataURL(blob)});
+
+async function send(file){
+  const text=$('text').value.trim();
+  if(!text&&!file)return;
+  $('send').disabled=$('plus').disabled=true;
+  try{
+    const msg={uid:me.uid,name,text,createdAt:F.serverTimestamp()};
+    const batch=F.writeBatch(db);
+    if(file){
+      if(!/^(image\/|audio\/|video\/(mp4|webm)|application\/pdf$)/.test(file.type))throw Error('Sirf photo, PDF, audio ya MP4/WebM video bhejein');
+      status('Upload ho raha hai…');
+      const blob=/^image\/(jpeg|png|webp)$/.test(file.type)?await shrink(file):file;
+      if(blob.size>LIMIT)throw Error('File 700 KB se badi hai');
+      const ref=F.doc(F.collection(db,'files'));
+      batch.set(ref,{name:file.name,mime:blob.type,data:await base64(blob),createdAt:F.serverTimestamp()});
+      Object.assign(msg,{fileId:ref.id,fileName:file.name});
+    }
+    batch.set(F.doc(F.collection(db,'groups',group,'messages')),msg);
+    $('text').value='';
+    await batch.commit();status('');
+  }catch(e){fail(e)}
+  $('send').disabled=$('plus').disabled=false;
+}
+const key=(a,b='')=>`${a}:${me.uid}:${b}`;
+const hash=async p=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(me.uid+p))),x=>x.toString(16).padStart(2,'0')).join('');
+async function setPin(){
+  const saved=localStorage.getItem(key('pin'));
+  const p=prompt(saved?'Purana PIN daalein':'Naya 4-6 ank ka PIN');
+  if(p===null)return;
+  if(saved){
+    if(await hash(p)!==saved)return status('Galat PIN');
+    localStorage.removeItem(key('pin'));
+  }else{
+    if(!/^\d{4,6}$/.test(p))return status('PIN 4-6 ank ka hona chahiye');
+    localStorage.setItem(key('pin'),await hash(p));
+  }
+  show('profile');
+}
+async function unlock(g){
+  const saved=localStorage.getItem(key('pin'));
+  if(saved){
+    const p=prompt('Chat PIN');
+    if(p===null)return;
+    if(await hash(p)!==saved)return status('Galat PIN');
+  }
+  openGroup(g);
+}
+
+let rec;
+$('mic').onclick=async()=>{
+  if(rec?.state==='recording')return rec.stop();
+  try{
+    const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+    const parts=[],target=group;
+    rec=new MediaRecorder(stream,{audioBitsPerSecond:24000});
+    rec.ondataavailable=e=>parts.push(e.data);
+    rec.onstop=()=>{
+      stream.getTracks().forEach(t=>t.stop());
+      clearTimeout(timer);$('mic').textContent='🎤';
+      if(group!==target)return status('Recording cancel ho gayi');
+      send(new File(parts,'Voice message',{type:rec.mimeType}));
+    };
+    const timer=setTimeout(()=>rec.state==='recording'&&rec.stop(),120000);
+    rec.start();$('mic').textContent='⏹';status('Recording… bhejne ke liye ⏹ dabayein');
+  }catch(e){fail(e)}
+};
+$('stick').onclick=()=>{
+  const v=$('viewer');
+  v.replaceChildren(...['👍','🎉','👏','🙏','😂','❤️','📚','✅'].map(x=>btn(x,()=>{v.hidden=true;$('text').value=x;return send()},'row')));
+  v.hidden=false;
+};
+async function showReports(){
+  const s=await F.getDocs(F.query(F.collection(db,'reports'),F.limit(50)));
+  $('main').replaceChildren(el('h3',`Reports: ${s.size}`),...s.docs.map(d=>{
+    const x=d.data(),c=el('div',x.author+': '+x.text,'msg');
+    c.append(btn('Message delete karein',async()=>{await F.deleteDoc(F.doc(db,x.path));await F.deleteDoc(d.ref);await showReports()}),
+      btn('Ignore',async()=>{await F.deleteDoc(d.ref);await showReports()}));
+    return c;
+  }));
+}
+const watchers=[];
+async function watch(){
+  if(watchers.length||!('serviceWorker' in navigator))return;
+  await navigator.serviceWorker.register('sw.js');
+  const reg=await navigator.serviceWorker.ready;
+  for(const g of GROUPS){
+    let last=null;
+    const q=F.query(F.collection(db,'groups',g,'messages'),F.orderBy('createdAt'),F.limitToLast(1));
+    watchers.push(F.onSnapshot(q,s=>{
+      const d=s.docs[0],x=d?.data({serverTimestamps:'estimate'}),t=x?.createdAt?.toMillis()||0;
+      const fresh=last!==null&&t>last;
+      last=Math.max(last||0,t);
+      if(!fresh||x.uid===me.uid)return;
+      navigator.vibrate?.([300,150,300]);
+      const body=localStorage.getItem(key('pin'))?'Naya message':x.name+': '+(x.text||x.fileName||'Naya message');
+      reg.showNotification(g,{body,tag:g,renotify:true,vibrate:[300,150,300],data:{group:g}}).catch(fail);
+    },fail));
+  }
+}
+async function enableNotify(){
+  if(!window.Notification)return status('Is browser mein notification nahi chalti');
+  if(await Notification.requestPermission()!=='granted')return status('Notification ki permission nahi mili');
+  await watch();status('Notification chalu hai (app khuli ya background mein ho tab)');
+}
+navigator.serviceWorker?.addEventListener('message',e=>{
+  if(me&&GROUPS.includes(e.data.group))unlock(e.data.group).catch(fail);
+});
+
+let model,appCheck;
+// Har kadam par time limit, taaki pata chale kahan atka
+const limit=(p,sec,step)=>{let t;return Promise.race([p,new Promise((_,no)=>{t=setTimeout(()=>no(new Error(step+' par atak gaya ('+sec+' sec)')),sec*1000)})]).finally(()=>clearTimeout(t))};
+async function askAI(){
+  const q=prompt('AI se kya poochna hai?');
+  if(!q?.trim())return;
+  status('Kadam 1/3: AI load ho raha hai…');
+  const C=await limit(import(V+'app-check.js'),30,'Kadam 1');
+  const AI=await limit(import(V+'ai.js'),30,'Kadam 1');
+  status('Kadam 2/3: Security check…');
+  appCheck??=C.initializeAppCheck(app,{provider:new C.ReCaptchaEnterpriseProvider(RECAPTCHA_KEY),isTokenAutoRefreshEnabled:true});
+  await limit(C.getToken(appCheck),40,'Kadam 2 (security check)');
+  status('Kadam 3/3: Gemini jawab likh raha hai…');
+  model??=AI.getGenerativeModel(AI.getAI(app,{backend:new AI.GoogleAIBackend()}),{model:'gemini-3.5-flash-lite'});
+  const r=await limit(model.generateContent(q.trim().slice(0,1000)),90,'Kadam 3 (Gemini)');
+  const v=$('viewer'),box=el('div',r.response.text(),'msg');
+  box.style.whiteSpace='pre-wrap';
+  v.replaceChildren(btn('✕ Band karein',()=>{v.hidden=true},''),box);
+  v.hidden=false;status('');
+}
+navigator.serviceWorker?.register('sw.js').catch(console.error);
+$('send').onclick=()=>send();
+$('plus').onclick=()=>$('file').click();
+$('file').onchange=e=>{send(e.target.files[0]);e.target.value=''};
+</script>
+</body>
+</html>
