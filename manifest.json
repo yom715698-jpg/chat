@@ -1,14 +1,14 @@
 {
- "name": "St Andrew's College Chat",
- "short_name": "SA Chat",
- "id": "./App3.html",
- "start_url": "./App3.html",
- "scope": "./",
- "display": "standalone",
- "background_color": "#ffffff",
- "theme_color": "#12365c",
- "icons": [
-  {"src": "icon-192%20(1).png", "sizes": "192x192", "type": "image/png"},
-  {"src": "icon-512%20(1).png", "sizes": "512x512", "type": "image/png"}
- ]
+  "name": "St Andrew's College Chat",
+  "short_name": "SA Chat",
+  "id": "./App3.html",
+  "start_url": "./App3.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#12365c",
+  "icons": [
+    {"src": "college-192.png%20000.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "college-512.png%200000.png", "sizes": "512x512", "type": "image/png"}
+  ]
 }
