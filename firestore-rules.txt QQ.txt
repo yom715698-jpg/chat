@@ -1,0 +1,176 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function isAdmin() {
+      return signedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+    function member() {
+      return get(/databases/$(database)/documents/members/$(request.auth.uid)).data;
+    }
+    function approved() { return isAdmin() || (signedIn() && member().approved == true); }
+    function validGroup(g) { return g in ['Notice', 'All Students', 'BA', 'BSc', 'BCom']; }
+    function validText(t) { return t is string && t.size() > 0 && t.size() <= 1000; }
+    function chatOpen(g) {
+      return get(/databases/$(database)/documents/groups/$(g)).data.open == true;
+    }
+
+    match /admins/{uid} {
+      allow get: if signedIn() && request.auth.uid == uid;
+      allow list: if approved();
+      allow create: if isAdmin() && request.resource.data.keys().hasOnly(['by'])
+        && request.resource.data.by == request.auth.uid;
+      allow delete: if isAdmin() && 'by' in resource.data;
+    }
+    match /members/{uid} {
+      allow get: if signedIn() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['name', 'email', 'approved'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() <= 60
+        && request.resource.data.email == request.auth.token.get('email', '')
+        && request.resource.data.approved == false;
+      allow update, delete: if isAdmin();
+      allow update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name'])
+        && request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 60;
+    }
+    match /directory/{uid} {
+      allow read: if approved();
+      allow create, update: if (isAdmin() || (approved() && request.auth.uid == uid
+          && request.resource.data.name == member().name))
+        && request.resource.data.keys().hasOnly(['name', 'course', 'photo'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() <= 60;
+      allow delete: if isAdmin();
+    }
+    match /groups/{g} {
+      allow read: if approved();
+      allow write: if isAdmin() && validGroup(g)
+        && request.resource.data.keys().hasOnly(['open'])
+        && request.resource.data.open is bool;
+    }
+    match /groups/{g}/messages/{m} {
+      allow read: if approved() && validGroup(g);
+      allow create: if approved() && validGroup(g)
+        && (isAdmin() || (chatOpen(g) && !('pinned' in request.resource.data)))
+        && request.resource.data.keys().hasOnly(
+             ['uid', 'name', 'text', 'createdAt', 'type', 'fileId', 'fileName', 'pinned', 'poll', 'mentions', 'quizId', 'replyTo'])
+        && (!('replyTo' in request.resource.data) || (request.resource.data.replyTo is map
+             && request.resource.data.replyTo.keys().hasOnly(['id', 'name', 'text'])
+             && request.resource.data.replyTo.id is string
+             && request.resource.data.replyTo.name is string && request.resource.data.replyTo.name.size() <= 60
+             && request.resource.data.replyTo.text is string && request.resource.data.replyTo.text.size() <= 120))
+        && (!('quizId' in request.resource.data) || request.resource.data.quizId is string)
+        && (!('poll' in request.resource.data) || (isAdmin()
+             && request.resource.data.poll is list && request.resource.data.poll.size() <= 6))
+        && (!('mentions' in request.resource.data) || (request.resource.data.mentions is list
+             && request.resource.data.mentions.size() <= 20))
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.name == member().name
+        && (validText(request.resource.data.text)
+            || (request.resource.data.text == '' && request.resource.data.fileId is string))
+        && request.resource.data.createdAt == request.time;
+      allow update: if ((isAdmin()
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'pinned', 'edited']))
+          || (approved() && resource.data.uid == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'edited'])))
+        && request.resource.data.text is string
+        && request.resource.data.text.size() <= 1000;
+      allow delete: if isAdmin() || (approved() && resource.data.uid == request.auth.uid);
+    }
+    match /groups/{g}/messages/{m}/votes/{uid} {
+      allow read: if approved();
+      allow create, update: if approved() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['choice'])
+        && request.resource.data.choice is int
+        && request.resource.data.choice >= 0 && request.resource.data.choice < 6;
+    }
+    match /groups/{g}/reads/{uid} {
+      allow read: if approved();
+      allow create, update: if approved() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['at'])
+        && request.resource.data.at == request.time;
+    }
+    match /presence/{uid} {
+      allow read: if approved();
+      allow create, update: if approved() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['at'])
+        && request.resource.data.at == request.time;
+    }
+    match /quizzes/{q} {
+      allow read: if approved();
+      allow create: if approved() && (isAdmin() || chatOpen('All Students'))
+        && request.resource.data.keys().hasOnly(['title', 'secs', 'questions', 'uid', 'name', 'createdAt'])
+        && request.resource.data.title is string && request.resource.data.title.size() <= 100
+        && request.resource.data.secs in [15, 30, 60]
+        && request.resource.data.questions is list
+        && request.resource.data.questions.size() >= 1 && request.resource.data.questions.size() <= 20
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.name == member().name
+        && request.resource.data.createdAt == request.time;
+      allow delete: if isAdmin() || (approved() && resource.data.uid == request.auth.uid);
+    }
+    match /quizzes/{q}/results/{uid} {
+      allow read: if approved();
+      allow create: if approved() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['name', 'score', 'time', 'at'])
+        && request.resource.data.name == member().name
+        && request.resource.data.score is int
+        && request.resource.data.score >= 0 && request.resource.data.score <= 20
+        && request.resource.data.time is int
+        && request.resource.data.at == request.time;
+    }
+    match /files/{id} {
+      allow read: if approved();
+      allow create: if approved() && (isAdmin() || chatOpen('All Students'))
+        && request.resource.data.keys().hasOnly(['name', 'mime', 'data', 'createdAt'])
+        && request.resource.data.name is string
+        && request.resource.data.mime.matches('image/(jpeg|png|webp|gif)|application/pdf|audio/.*|video/(mp4|webm)')
+        && request.resource.data.data is string
+        && request.resource.data.data.size() <= 960000
+        && request.resource.data.createdAt == request.time;
+      allow delete: if isAdmin();
+    }
+
+    match /notices/{id}/reads/{uid} {
+      allow read: if isAdmin();
+      allow create: if approved() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['at'])
+        && request.resource.data.at == request.time;
+    }
+    match /notes/{id} {
+      allow read: if approved();
+      allow create, update, delete: if isAdmin();
+    }
+    match /groups/{g}/messages/{m}/reactions/{uid} {
+      allow read: if approved();
+      allow write: if approved() && request.auth.uid == uid;
+    }
+    match /groups/{g}/messages/{m}/shares/{uid} {
+      allow read: if isAdmin();
+      allow write: if approved() && request.auth.uid == uid;
+    }
+    match /notices/{id}/reactions/{uid} {
+      allow read: if approved();
+      allow write: if approved() && request.auth.uid == uid;
+    }
+    match /notices/{id}/shares/{uid} {
+      allow read: if isAdmin();
+      allow write: if approved() && request.auth.uid == uid;
+    }
+    match /notes/{id}/reactions/{uid} {
+      allow read: if approved();
+      allow write: if approved() && request.auth.uid == uid;
+    }
+    match /notes/{id}/shares/{uid} {
+      allow read: if isAdmin();
+      allow write: if approved() && request.auth.uid == uid;
+    }
+    match /reports/{id} {
+      allow create: if approved() && request.resource.data.by == request.auth.uid;
+      allow read, delete: if isAdmin();
+    }
+  }
+}
